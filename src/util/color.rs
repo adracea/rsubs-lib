@@ -44,20 +44,37 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    pub(crate) fn from_ssa(mut color: &str) -> Result<Option<Self>, String> {
-        if !color.starts_with("&H") || color.len() != 10 {
-            if color.is_empty() {
-                return Ok(None);
-            }
-            return Err(format!("invalid color: #{color}"));
+    /// Parses an SSA/ASS color value (`&HAABBGGRR`).
+    ///
+    /// Like libass, this accepts:
+    /// - an `&H`/`&h`/`0x`/`0X` prefix followed by 1-8 hex digits, with missing leading digits
+    ///   treated as `0` (ffmpeg writes e.g. `&Hffffff` and `&H0`),
+    /// - an optional trailing `&` (as used in override tags like `\c&HFFFFFF&`),
+    /// - a plain decimal number (used by some older SSA files).
+    pub(crate) fn from_ssa(color: &str) -> Result<Option<Self>, String> {
+        let trimmed = color.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
         }
-        color = &color[2..];
-        Ok(Some(Self {
-            r: u8::from_str_radix(&color[6..8], 16).map_err(|e| e.to_string())?,
-            g: u8::from_str_radix(&color[4..6], 16).map_err(|e| e.to_string())?,
-            b: u8::from_str_radix(&color[2..4], 16).map_err(|e| e.to_string())?,
-            a: u8::from_str_radix(&color[0..2], 16).map_err(|e| e.to_string())?,
-        }))
+        let invalid = || format!("invalid color: #{color}");
+
+        let body = trimmed.strip_suffix('&').unwrap_or(trimmed);
+        let value = if let Some(hex) = ["&H", "&h", "0x", "0X"]
+            .iter()
+            .find_map(|p| body.strip_prefix(p))
+        {
+            if hex.is_empty() || hex.len() > 8 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            u32::from_str_radix(hex, 16).map_err(|_| invalid())?
+        } else if !body.is_empty() && body.chars().all(|c| c.is_ascii_digit()) {
+            body.parse::<u32>().map_err(|_| invalid())?
+        } else {
+            return Err(invalid());
+        };
+
+        let [a, b, g, r] = value.to_be_bytes();
+        Ok(Some(Self { r, g, b, a }))
     }
 
     pub(crate) fn from_vtt(color: &str) -> Result<Self, String> {
@@ -278,6 +295,33 @@ impl Alignment {
             "8" => Ok(Alignment::TopCenter),
             "9" => Ok(Alignment::TopRight),
             &_ => Err("ParseIntError"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod from_ssa_tests {
+    use super::Color;
+
+    #[test]
+    fn full_and_short_forms() {
+        let full = Color::from_ssa("&H00FFFFFF").unwrap().unwrap();
+        assert_eq!(full, Color::new(255, 255, 255, 0));
+        assert_eq!(Color::from_ssa("&Hffffff").unwrap().unwrap(), full);
+        assert_eq!(Color::from_ssa("&HFFFFFF&").unwrap().unwrap(), full);
+        assert_eq!(Color::from_ssa("16777215").unwrap().unwrap(), full);
+        assert_eq!(Color::from_ssa("&H0").unwrap().unwrap(), Color::new(0, 0, 0, 0));
+        assert_eq!(
+            Color::from_ssa("&H80332211").unwrap().unwrap(),
+            Color::new(0x11, 0x22, 0x33, 0x80)
+        );
+        assert_eq!(Color::from_ssa("").unwrap(), None);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        for bad in ["&H", "&HGG", "&H123456789", "red", "#FFFFFF", "-1"] {
+            assert!(Color::from_ssa(bad).is_err(), "{bad} should be rejected");
         }
     }
 }
