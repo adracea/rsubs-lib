@@ -1,3 +1,4 @@
+use rsubs_lib::util::Color;
 use rsubs_lib::{SSAErrorKind, SSA};
 use time::Time;
 
@@ -830,6 +831,69 @@ Style: Default,Arial,25.5,&H00FFFFFF,&H00000000,{color},&H00000000,-1,0,0,0,120,
 "#)).unwrap_err();
         assert_eq!(err.line(), 5);
         assert!(matches!(err.kind(), SSAErrorKind::Parse(_)))
+    }
+}
+
+#[test]
+fn styles_short_colors() {
+    // ffmpeg (and other tools) omit leading zeros in color values, e.g. `&Hffffff` and `&H0`.
+    // libass reads missing leading digits as `0`, accepts an optional trailing `&` and plain
+    // decimal numbers.
+    let ssa = r#"[Script Info]
+ScriptType: v4.00+
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+Style: Variants,Arial,16,&HFFFFFF&,16777215,&h80332211,0x00ff,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:02:44.99,0:02:47.24,Default,,0,0,0,,Go back inside and shut the door.
+"#;
+
+    let parsed = SSA::parse(ssa).unwrap();
+    assert_eq!(parsed.styles.len(), 2);
+    assert_eq!(parsed.events.len(), 1);
+
+    let white = Color::new(255, 255, 255, 0);
+    let black = Color::new(0, 0, 0, 0);
+
+    let default = &parsed.styles[0];
+    assert_eq!(default.primary_color, Some(white));
+    assert_eq!(default.secondary_color, Some(white));
+    assert_eq!(default.outline_color, Some(black));
+    assert_eq!(default.back_color, Some(black));
+
+    let variants = &parsed.styles[1];
+    assert_eq!(variants.primary_color, Some(white));
+    assert_eq!(variants.secondary_color, Some(white));
+    assert_eq!(
+        variants.outline_color,
+        Some(Color::new(0x11, 0x22, 0x33, 0x80))
+    );
+    assert_eq!(variants.back_color, Some(Color::new(0xff, 0, 0, 0)));
+
+    // Short forms must parse to the same result as the full `&HAABBGGRR` form.
+    let full = SSA::parse(ssa.replace(
+        "&Hffffff,&Hffffff,&H0,&H0",
+        "&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000",
+    ))
+    .unwrap();
+    assert_eq!(full.styles[0], parsed.styles[0]);
+}
+
+#[test]
+fn styles_invalid_short_colors() {
+    for color in ["&H", "&HGG", "&H123456789", "white", "-1"] {
+        let err = SSA::parse(format!(r#"[Script Info]
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Default,Arial,25.5,&H00FFFFFF,&H00000000,{color},&H00000000,-1,0,0,0,120,120,0,0,1,1,1,2,0000,0000,0030,0
+"#)).unwrap_err();
+        assert_eq!(err.line(), 5, "{color}");
+        assert!(matches!(err.kind(), SSAErrorKind::Parse(_)), "{color}")
     }
 }
 
